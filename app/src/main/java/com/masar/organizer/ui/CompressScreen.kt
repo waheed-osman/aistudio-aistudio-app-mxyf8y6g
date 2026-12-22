@@ -150,7 +150,7 @@ fun CompressScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "حماية ذكية ضد زيادة الحجم: يتم الضغط بـ H.265 / WebP وإلغاء أي ناتج أكبر من الأصل تلقائياً.",
+                        text = "حماية ذكية ضد زيادة الحجم: يتم الضغط بـ H.264 (CBR سريع) / WebP وإلغاء أي ناتج أكبر من الأصل تلقائياً.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -511,8 +511,14 @@ private fun QueueItemCard(
                     }
                 }
                 QueueStatus.SKIPPED_OPTIMAL -> {
+                    val res = item.result
+                    val detail = if (res != null && res.compressedBytes > res.originalBytes && res.originalBytes > 0L) {
+                        "تم إلغاء الناتج لمنع التكبير (الأصل ${Formatters.formatBytes(res.originalBytes)} ← الناتج ${Formatters.formatBytes(res.compressedBytes)})"
+                    } else {
+                        "مضغوط بالفعل بأفضل حجم — لم يتم حفظ نسخة أكبر"
+                    }
                     Text(
-                        text = "مضغوط بالفعل بأفضل حجم — لم يتم حفظ نسخة أكبر",
+                        text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )

@@ -330,7 +330,7 @@ object VideoCompressor {
 
             val videoSettings = VideoEncoderSettings.Builder()
                 .setBitrate(targetVideoBps)
-                .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                 .build()
 
             val encoderFactory = DefaultEncoderFactory.Builder(context)
@@ -359,7 +359,7 @@ object VideoCompressor {
                                 CompressionResult(
                                     outputPath = "",
                                     originalBytes = origBytes,
-                                    compressedBytes = origBytes,
+                                    compressedBytes = compressedBytes,
                                     savedPercent = 0,
                                     durationMs = System.currentTimeMillis() - startedAt,
                                     skippedBecauseOptimal = true,
