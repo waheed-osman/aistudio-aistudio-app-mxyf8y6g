@@ -37,10 +37,10 @@ import kotlin.math.roundToInt
 
 /**
  * Anti-bloat video compressor:
- * - Uses HEVC (H.265) when hardware encoding is supported (~40-50% smaller than H.264).
- * - Measures exact input byte size even on tricky content:// URIs so anti-bloat guard always runs.
- * - Explicitly caps AAC audio bitrate so audio never inflates small clips.
- * - Skips already-optimal ultra-low-bitrate videos instead of wasting battery or inflating size.
+ * - Tries HEVC (H.265) first when hardware encoding is supported (~40-50% smaller).
+ * - Automatically falls back to H.264 if HEVC hits a Muxer/encoder error (common on WEB-DL/MKV files).
+ * - Forces AAC audio muxing when keeping audio so incompatible tracks don't crash the muxer.
+ * - Uses ASCII-safe output filenames so MediaMuxer never fails on special characters.
  * - Deletes output immediately unless it achieves real savings (>= 2% smaller).
  */
 object VideoCompressor {
@@ -58,10 +58,6 @@ object VideoCompressor {
         }.getOrDefault(false)
     }
 
-    /**
-     * Computes a target video bitrate strictly lower than the source video stream bitrate
-     * so re-encoding never inflates already-compressed videos (e.g. WhatsApp / HEVC camera clips).
-     */
     fun computeSmartTargetBitrateBps(
         origBytes: Long,
         durationMs: Long,
@@ -90,7 +86,6 @@ object VideoCompressor {
         val estVideoBps = max(MIN_VIDEO_BITRATE_BPS, sourceTotalBps - estAudioBudget)
         val adaptiveTarget = (estVideoBps * ratio).toLong()
 
-        // Ensure target is always meaningfully below estimated source video bitrate
         val strictCeiling = max(MIN_VIDEO_BITRATE_BPS, (estVideoBps * 0.72).toLong())
         return min(min(maxCap, adaptiveTarget), strictCeiling)
             .coerceIn(MIN_VIDEO_BITRATE_BPS, maxCap)
@@ -151,7 +146,6 @@ object VideoCompressor {
         }
         if (size > 0L) return size
 
-        // Final fallback: stream byte count so anti-bloat guard is never bypassed
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 val buf = ByteArray(64 * 1024)
@@ -227,7 +221,7 @@ object VideoCompressor {
         return displayName
     }
 
-    fun resolveOutputFile(context: Context, inputName: String): File {
+    fun resolveOutputFile(context: Context, inputName: String, suffix: String = ""): File {
         val canWritePublic = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
         val targetDir = if (canWritePublic) {
@@ -237,15 +231,13 @@ object VideoCompressor {
         }
         targetDir.mkdirs()
 
-        val stem = inputName.substringBeforeLast('.').ifEmpty { "video" }
-            .replace(Regex("[^a-zA-Z0-9_\\-\\u0600-\\u06FF ]"), "_")
-            .trim()
-            .ifEmpty { "video" }
+        // ASCII-safe filename prevents MediaMuxer issues on some Android devices
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        var candidate = File(targetDir, "${stem}_masar_$stamp.mp4")
+        val safeHash = (inputName.hashCode().toLong() and 0xFFFFL).toString(16)
+        var candidate = File(targetDir, "masar_${stamp}_${safeHash}${suffix}.mp4")
         var counter = 1
         while (candidate.exists()) {
-            candidate = File(targetDir, "${stem}_masar_${stamp}_$counter.mp4")
+            candidate = File(targetDir, "masar_${stamp}_${safeHash}${suffix}_$counter.mp4")
             counter++
         }
         return candidate
@@ -278,7 +270,7 @@ object VideoCompressor {
         val startedAt = System.currentTimeMillis()
         var cancelled = false
         var activeTransformer: Transformer? = null
-        var outputFile: File? = null
+        var activeOutput: File? = null
 
         val probe = probeVideoMetadata(context, inputUri)
         val origBytes = if (probe.sizeBytes > 0L) probe.sizeBytes else knownOrigBytes
@@ -302,37 +294,38 @@ object VideoCompressor {
             return { cancelled = true }
         }
 
-        val useHevc = supportsHardwareHevcEncoder()
-        val videoMime = if (useHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
-        val codecLabel = if (useHevc) "H.265/HEVC" else "H.264/AVC"
-
-        val targetVideoBps = computeSmartTargetBitrateBps(
-            origBytes = origBytes,
-            durationMs = probe.durationMs,
-            metadataBitrateBps = probe.bitrateBps,
-            preset = preset,
-            useHevc = useHevc,
-            keepAudio = keepOriginalAudio
-        )
+        val hasHevc = supportsHardwareHevcEncoder()
         val downscale = shouldDownscaleHeight(probe.width, probe.height, preset.targetHeight)
-        val targetOut = resolveOutputFile(context, inputName)
-        outputFile = targetOut
 
-        mainHandler.post {
-            if (cancelled) return@post
+        fun runAttempt(useHevc: Boolean, allowFallbackRetry: Boolean) {
+            if (cancelled) return
+
+            val videoMime = if (useHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+            val codecLabel = if (useHevc) "H.265/HEVC" else "H.264/AVC"
+            val targetVideoBps = computeSmartTargetBitrateBps(
+                origBytes = origBytes,
+                durationMs = probe.durationMs,
+                metadataBitrateBps = probe.bitrateBps,
+                preset = preset,
+                useHevc = useHevc,
+                keepAudio = keepOriginalAudio
+            )
+            val targetOut = resolveOutputFile(context, inputName, if (useHevc) "_hevc" else "_h264")
+            activeOutput = targetOut
 
             val videoSettings = VideoEncoderSettings.Builder()
                 .setBitrate(targetVideoBps)
                 .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 .build()
 
-            val encoderFactoryBuilder = DefaultEncoderFactory.Builder(context)
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
                 .setRequestedVideoEncoderSettings(videoSettings)
                 .setEnableFallback(true)
+                .build()
 
             val transformerBuilder = Transformer.Builder(context)
                 .setVideoMimeType(videoMime)
-                .setEncoderFactory(encoderFactoryBuilder.build())
+                .setEncoderFactory(encoderFactory)
 
             if (keepOriginalAudio) {
                 transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -344,7 +337,6 @@ object VideoCompressor {
                         if (cancelled) return
                         val compressedBytes = targetOut.length()
 
-                        // Strict anti-bloat guard: never keep output unless meaningfully smaller
                         if (origBytes > 0L && !Formatters.isMeaningfullySmaller(origBytes, compressedBytes)) {
                             targetOut.delete()
                             onProgress(100)
@@ -385,7 +377,17 @@ object VideoCompressor {
                     ) {
                         if (cancelled) return
                         targetOut.delete()
-                        onError(exportException.localizedMessage ?: "فشل ضغط الفيديو")
+                        // Automatic fallback from HEVC -> H.264 on Muxer/codec error
+                        if (allowFallbackRetry && useHevc) {
+                            mainHandler.post {
+                                runAttempt(useHevc = false, allowFallbackRetry = false)
+                            }
+                            return
+                        }
+                        val detail = exportException.cause?.localizedMessage
+                            ?: exportException.localizedMessage
+                            ?: "خطأ في ترميز أو حفظ الفيديو"
+                        onError("فشل الضغط: $detail")
                     }
                 })
                 .build()
@@ -412,24 +414,28 @@ object VideoCompressor {
             val holder = ProgressHolder()
             val pollRunnable = object : Runnable {
                 override fun run() {
-                    if (cancelled) return
+                    if (cancelled || activeTransformer !== transformer) return
                     val state = transformer.getProgress(holder)
                     if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                         onProgress(holder.progress.coerceIn(0, 99))
                     }
                     if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                        mainHandler.postDelayed(this, 300)
+                        mainHandler.postDelayed(this, 400)
                     }
                 }
             }
-            mainHandler.postDelayed(pollRunnable, 300)
+            mainHandler.postDelayed(pollRunnable, 400)
+        }
+
+        mainHandler.post {
+            runAttempt(useHevc = hasHevc, allowFallbackRetry = hasHevc)
         }
 
         return {
             cancelled = true
             mainHandler.post {
                 runCatching { activeTransformer?.cancel() }
-                outputFile?.delete()
+                activeOutput?.delete()
             }
         }
     }

@@ -285,6 +285,7 @@ class CompressionForegroundService : Service() {
         private const val CHANNEL_DONE_ID = "masar_compress_done"
         private const val NOTIF_ID_PROGRESS = 2001
         private const val NOTIF_ID_DONE = 2002
+        private const val WAKELOCK_MAX_MS = 3L * 60L * 60L * 1000L // 3 hours for long movies
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -315,7 +316,17 @@ class CompressionForegroundService : Service() {
             CompressionBatchManager.beginExecution(applicationContext)
         }
         startProgressObserver()
-        return START_NOT_STICKY
+        return START_REDELIVER_INTENT
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep compressing even when user swipes the app away from recents
+        if (CompressionBatchManager.isRunning.value) {
+            ensureWakeLockHeld()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID_PROGRESS, buildProgressNotification())
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -339,8 +350,9 @@ class CompressionForegroundService : Service() {
         monitorJob = serviceScope.launch {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             while (true) {
-                delay(450)
+                delay(500)
                 if (CompressionBatchManager.isRunning.value) {
+                    ensureWakeLockHeld()
                     nm.notify(NOTIF_ID_PROGRESS, buildProgressNotification())
                 } else {
                     postDoneNotification(nm)
@@ -381,11 +393,12 @@ class CompressionForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_PROGRESS_ID)
             .setSmallIcon(R.drawable.ic_stat_compress)
-            .setContentTitle("مسار · جارٍ الضغط ($done/$total)")
+            .setContentTitle("مسار · الضغط شغال في الخلفية ($done/$total)")
             .setContentText(active?.let { "${it.name} · ${it.progressPct}%" } ?: "تجهيز الملف التالي...")
             .setProgress(100, pct, active == null)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openIntent)
             .addAction(0, "إيقاف", stopIntent)
             .build()
@@ -428,11 +441,15 @@ class CompressionForegroundService : Service() {
     }
 
     private fun acquireWakeLock() {
+        ensureWakeLockHeld()
+    }
+
+    private fun ensureWakeLockHeld() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "masar:CompressionWakeLock").apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L)
+            acquire(WAKELOCK_MAX_MS)
         }
     }
 
@@ -445,7 +462,7 @@ class CompressionForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_PROGRESS_ID, "تقدم الضغط", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL_PROGRESS_ID, "تقدم الضغط في الخلفية", NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
                 }
             )

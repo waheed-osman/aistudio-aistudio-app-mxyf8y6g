@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.masar.organizer.core.CompressionQueueItem
@@ -64,6 +66,8 @@ fun CompressScreen(
     imagePreset: ImageCompressionPreset,
     keepAudio: Boolean,
     isCompressing: Boolean,
+    isBatteryUnrestricted: Boolean,
+    onRequestBatteryUnrestricted: () -> Unit,
     onPickVideos: () -> Unit,
     onPickImages: () -> Unit,
     onVideoPresetSelected: (VideoCompressionPreset) -> Unit,
@@ -93,6 +97,39 @@ fun CompressScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Spacer(Modifier.height(4.dp)) }
+
+        // Background battery exemption card (so OS never kills compression)
+        if (!isBatteryUnrestricted) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BatterySaver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "لاستمرار الضغط في الخلفية بدون إيقاف من النظام، اسمح بالتشغيل بلا قيود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = onRequestBatteryUnrestricted) {
+                            Text("سماح")
+                        }
+                    }
+                }
+            }
+        }
 
         // Smart protection badge
         item {
@@ -152,7 +189,7 @@ fun CompressScreen(
             }
         }
 
-        // Video Quality Presets (3 clear choices)
+        // Video Quality Presets (clean 2-line chips, no text clipping)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -170,7 +207,12 @@ fun CompressScreen(
                     ) {
                         VideoCompressionPreset.values().forEach { preset ->
                             val selected = preset == videoPreset
-                            Box(
+                            val title = when (preset) {
+                                VideoCompressionPreset.BALANCED_720P -> "متوازن"
+                                VideoCompressionPreset.COMPACT_480P -> "مضغوط"
+                                VideoCompressionPreset.TINY_360P -> "أقصى توفير"
+                            }
+                            Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
@@ -179,17 +221,25 @@ fun CompressScreen(
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                     .clickable { onVideoPresetSelected(preset) }
-                                    .padding(vertical = 10.dp, horizontal = 6.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = preset.labelAr,
+                                    text = title,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${preset.targetHeight}p",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -280,17 +330,26 @@ fun CompressScreen(
 
             item {
                 if (isCompressing) {
-                    Button(
-                        onClick = onStop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("إيقاف الضغط", fontWeight = FontWeight.Bold)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = onStop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("إيقاف الضغط", fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "يعمل الآن في الخلفية — يمكنك تصغير التطبيق أو قفل الشاشة وسيستمر الضغط تلقائياً.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 } else if (hasQueuedOrFailed) {
                     Button(
@@ -399,7 +458,8 @@ private fun QueueItemCard(
                     Text(
                         text = metaParts.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
                     )
                 }
                 if (item.status != QueueStatus.PROCESSING) {
@@ -419,7 +479,7 @@ private fun QueueItemCard(
                             .clip(RoundedCornerShape(3.dp))
                     )
                     Text(
-                        text = "جارٍ الضغط... ${item.progressPct}%",
+                        text = "جارٍ الضغط في الخلفية... ${item.progressPct}%",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )

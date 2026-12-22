@@ -1,11 +1,14 @@
 package com.masar.organizer.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,9 +55,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -71,10 +78,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+@SuppressLint("BatteryLife")
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${context.packageName}")
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MasarApp(viewModel: MainViewModel, darkTheme: Boolean) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by remember { mutableIntStateOf(0) }
 
     val queue by viewModel.queue.collectAsState()
@@ -92,6 +115,20 @@ private fun MasarApp(viewModel: MainViewModel, darkTheme: Boolean) {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
         )
+    }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(isIgnoringBatteryOptimizations(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+                isBatteryUnrestricted = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -193,7 +230,6 @@ private fun MasarApp(viewModel: MainViewModel, darkTheme: Boolean) {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Optional All-Files permission prompt on Clean tab
             if (selectedTab == 1 && !hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Card(
                     modifier = Modifier
@@ -228,7 +264,6 @@ private fun MasarApp(viewModel: MainViewModel, darkTheme: Boolean) {
                 }
             }
 
-            // Dismissible status banner
             if (statusBanner != null) {
                 Card(
                     modifier = Modifier
@@ -264,6 +299,8 @@ private fun MasarApp(viewModel: MainViewModel, darkTheme: Boolean) {
                     imagePreset = imagePreset,
                     keepAudio = keepAudio,
                     isCompressing = isCompressing,
+                    isBatteryUnrestricted = isBatteryUnrestricted,
+                    onRequestBatteryUnrestricted = { requestIgnoreBatteryOptimizations(context) },
                     onPickVideos = { videoPicker.launch(arrayOf("video/*")) },
                     onPickImages = { imagePicker.launch(arrayOf("image/*")) },
                     onVideoPresetSelected = viewModel::setVideoPreset,
