@@ -330,13 +330,6 @@ object VideoCompressor {
                 .setRequestedVideoEncoderSettings(videoSettings)
                 .setEnableFallback(true)
 
-            if (keepOriginalAudio) {
-                val audioSettings = androidx.media3.transformer.AudioEncoderSettings.Builder()
-                    .setBitrate(preset.audioBitrateBps)
-                    .build()
-                encoderFactoryBuilder.setRequestedAudioEncoderSettings(audioSettings)
-            }
-
             val transformerBuilder = Transformer.Builder(context)
                 .setVideoMimeType(videoMime)
                 .setEncoderFactory(encoderFactoryBuilder.build())
