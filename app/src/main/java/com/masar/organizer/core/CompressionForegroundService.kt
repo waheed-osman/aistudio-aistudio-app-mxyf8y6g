@@ -200,7 +200,7 @@ object CompressionBatchManager {
         }
 
         updateItem(next.id) {
-            it.copy(status = QueueStatus.PROCESSING, progressPct = 0, errorMessage = null)
+            it.copy(status = QueueStatus.PROCESSING, progressPct = 0, errorMessage = null, startedAtMs = System.currentTimeMillis())
         }
 
         if (next.kind == MediaKind.VIDEO) {
@@ -211,6 +211,9 @@ object CompressionBatchManager {
                 preset = _videoPreset.value,
                 keepOriginalAudio = _keepOriginalAudio.value,
                 knownOrigBytes = next.originalBytes,
+                onCodecSelected = { label ->
+                    updateItem(next.id) { item -> item.copy(codecLabel = label) }
+                },
                 onProgress = { pct ->
                     updateItem(next.id) { item ->
                         if (item.status == QueueStatus.PROCESSING) item.copy(progressPct = pct) else item

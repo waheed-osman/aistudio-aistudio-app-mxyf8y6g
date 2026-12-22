@@ -99,7 +99,9 @@ data class CompressionQueueItem(
     val status: QueueStatus = QueueStatus.QUEUED,
     val progressPct: Int = 0,
     val result: CompressionResult? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val startedAtMs: Long = 0L,
+    val codecLabel: String = ""
 )
 
 data class ScannedMediaFile(

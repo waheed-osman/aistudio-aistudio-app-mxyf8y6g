@@ -478,8 +478,14 @@ private fun QueueItemCard(
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp))
                     )
+                    val etaText = if (item.progressPct >= 2 && item.startedAtMs > 0L) {
+                        val elapsed = (System.currentTimeMillis() - item.startedAtMs).coerceAtLeast(1000L)
+                        val remainingMs = (elapsed * (100 - item.progressPct)) / item.progressPct
+                        " · متبقي ~${Formatters.formatDuration(remainingMs)}"
+                    } else ""
+                    val codecTag = if (item.codecLabel.isNotEmpty()) " (${item.codecLabel})" else ""
                     Text(
-                        text = "جارٍ الضغط في الخلفية... ${item.progressPct}%",
+                        text = "جارٍ الضغط... ${item.progressPct}%$codecTag$etaText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )

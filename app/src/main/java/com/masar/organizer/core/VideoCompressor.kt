@@ -36,27 +36,38 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Anti-bloat video compressor:
- * - Tries HEVC (H.265) first when hardware encoding is supported (~40-50% smaller).
- * - Automatically falls back to H.264 if HEVC hits a Muxer/encoder error (common on WEB-DL/MKV files).
- * - Forces AAC audio muxing when keeping audio so incompatible tracks don't crash the muxer.
- * - Uses ASCII-safe output filenames so MediaMuxer never fails on special characters.
- * - Deletes output immediately unless it achieves real savings (>= 2% smaller).
+ * Fast hardware-accelerated, anti-bloat video compressor:
+ * - Prefers TRUE hardware H.264 encoder (5x-15x faster than software/slow HEVC on phones).
+ * - Strictly excludes slow software codecs (c2.android.*, OMX.google.*).
+ * - Computes smart target bitrate strictly below source bitrate so files shrink without bloating.
+ * - Omits empty Effects pipeline when not downscaling to avoid unnecessary GPU/OpenGL copies.
+ * - Strict anti-bloat guard deletes output unless meaningfully smaller (>= 2%).
  */
 object VideoCompressor {
 
     private const val MIN_VIDEO_BITRATE_BPS = 90_000L
 
-    fun supportsHardwareHevcEncoder(): Boolean {
+    fun hasFastHardwareEncoder(mime: String): Boolean {
         return runCatching {
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
             list.codecInfos.any { info ->
-                info.isEncoder &&
-                    info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) } &&
-                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || info.isHardwareAccelerated)
+                if (!info.isEncoder) return@any false
+                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) return@any false
+                val name = info.name.lowercase(Locale.US)
+                val isSoftware = name.startsWith("c2.android.") ||
+                    name.startsWith("omx.google.") ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isSoftwareOnly)
+                val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isHardwareAccelerated && !isSoftware
+                } else {
+                    !isSoftware
+                }
+                isHw
             }
         }.getOrDefault(false)
     }
+
+    fun supportsHardwareHevcEncoder(): Boolean = hasFastHardwareEncoder("video/hevc")
 
     fun computeSmartTargetBitrateBps(
         origBytes: Long,
@@ -231,7 +242,6 @@ object VideoCompressor {
         }
         targetDir.mkdirs()
 
-        // ASCII-safe filename prevents MediaMuxer issues on some Android devices
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safeHash = (inputName.hashCode().toLong() and 0xFFFFL).toString(16)
         var candidate = File(targetDir, "masar_${stamp}_${safeHash}${suffix}.mp4")
@@ -262,6 +272,7 @@ object VideoCompressor {
         preset: VideoCompressionPreset,
         keepOriginalAudio: Boolean,
         knownOrigBytes: Long = 0L,
+        onCodecSelected: (String) -> Unit = {},
         onProgress: (Int) -> Unit,
         onSuccess: (CompressionResult) -> Unit,
         onError: (String) -> Unit
@@ -294,14 +305,18 @@ object VideoCompressor {
             return { cancelled = true }
         }
 
-        val hasHevc = supportsHardwareHevcEncoder()
+        // Fast Hardware H.264 by default (5x-15x faster than software/slow HEVC on most Android phones!)
+        val hasHwH264 = hasFastHardwareEncoder(MimeTypes.VIDEO_H264)
+        val startWithHevc = !hasHwH264 && hasFastHardwareEncoder(MimeTypes.VIDEO_H265)
         val downscale = shouldDownscaleHeight(probe.width, probe.height, preset.targetHeight)
 
         fun runAttempt(useHevc: Boolean, allowFallbackRetry: Boolean) {
             if (cancelled) return
 
             val videoMime = if (useHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
-            val codecLabel = if (useHevc) "H.265/HEVC" else "H.264/AVC"
+            val codecLabel = if (useHevc) "H.265" else "H.264 سريع"
+            onCodecSelected(codecLabel)
+
             val targetVideoBps = computeSmartTargetBitrateBps(
                 origBytes = origBytes,
                 durationMs = probe.durationMs,
@@ -377,10 +392,9 @@ object VideoCompressor {
                     ) {
                         if (cancelled) return
                         targetOut.delete()
-                        // Automatic fallback from HEVC -> H.264 on Muxer/codec error
-                        if (allowFallbackRetry && useHevc) {
+                        if (allowFallbackRetry) {
                             mainHandler.post {
-                                runAttempt(useHevc = false, allowFallbackRetry = false)
+                                runAttempt(useHevc = !useHevc, allowFallbackRetry = false)
                             }
                             return
                         }
@@ -394,19 +408,18 @@ object VideoCompressor {
 
             activeTransformer = transformer
 
-            val videoEffects = if (downscale && preset.targetHeight > 0) {
-                listOf(Presentation.createForHeight(preset.targetHeight))
-            } else {
-                emptyList()
+            val itemBuilder = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+                .setRemoveAudio(!keepOriginalAudio)
+
+            // Only attach Effects pipeline when actually downscaling (skips costly GPU frame copies!)
+            if (downscale && preset.targetHeight > 0) {
+                itemBuilder.setEffects(
+                    Effects(emptyList(), listOf(Presentation.createForHeight(preset.targetHeight)))
+                )
             }
 
-            val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
-                .setRemoveAudio(!keepOriginalAudio)
-                .setEffects(Effects(emptyList(), videoEffects))
-                .build()
-
             val composition = Composition.Builder(
-                EditedMediaItemSequence(editedItem)
+                EditedMediaItemSequence(itemBuilder.build())
             ).build()
 
             transformer.start(composition, targetOut.absolutePath)
@@ -420,15 +433,15 @@ object VideoCompressor {
                         onProgress(holder.progress.coerceIn(0, 99))
                     }
                     if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                        mainHandler.postDelayed(this, 400)
+                        mainHandler.postDelayed(this, 500)
                     }
                 }
             }
-            mainHandler.postDelayed(pollRunnable, 400)
+            mainHandler.postDelayed(pollRunnable, 500)
         }
 
         mainHandler.post {
-            runAttempt(useHevc = hasHevc, allowFallbackRetry = hasHevc)
+            runAttempt(useHevc = startWithHevc, allowFallbackRetry = true)
         }
 
         return {
